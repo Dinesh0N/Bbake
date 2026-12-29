@@ -1,0 +1,20 @@
+schema_version = "1.0.0"
+
+id = "bbake"
+version = "1.0.0"
+name = "Bbake"
+tagline = "Ultra-high-performance C++26 / Embree 4 / SIMD baking engine for Blender 5.3"
+maintainer = "Bbake Team"
+type = "add-on"
+
+blender_version_min = "5.3.0"
+license = [
+  "SPDX:GPL-3.0-or-later",
+]
+
+tags = ["Bake", "Material", "Mesh", "UV", "3D View"]
+
+platforms = ["linux-x64", "windows-x64", "macos-arm64"]
+
+[permissions]
+files = "Read and write baked texture maps and presets to user-selected directories"

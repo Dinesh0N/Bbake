@@ -1,0 +1,83 @@
+#version 460
+#extension GL_EXT_ray_query : require
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform accelerationStructureEXT u_highpoly_tlas;
+
+struct TexelInput {
+    vec4 origin_dist;   // xyz = cage/ray origin, w = max ray distance
+    vec4 direction_pad; // xyz = normalized ray dir, w = valid flag (>0)
+};
+
+struct HitOutput {
+    vec4 normal_height; // xyz = world normal, w = signed height displacement
+    vec4 ao_bent;       // xyz = bent normal, w = AO / occlusion
+    uvec4 ids_flags;    // x = prim_id, y = inst_id, z = hit flag, w = reserved
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer RayInputs {
+    TexelInput u_rays[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer RayOutputs {
+    HitOutput u_hits[];
+};
+
+layout(push_constant) uniform BakePush {
+    uint width;
+    uint height;
+    uint tile_x;
+    uint tile_y;
+    uint tile_size;
+    float bias;
+} pc;
+
+void main() {
+    uint lx = gl_GlobalInvocationID.x;
+    uint ly = gl_GlobalInvocationID.y;
+    uint px = pc.tile_x + lx;
+    uint py = pc.tile_y + ly;
+    if (px >= pc.width || py >= pc.height || lx >= pc.tile_size || ly >= pc.tile_size) {
+        return;
+    }
+
+    uint idx = py * pc.width + px;
+    TexelInput inp = u_rays[idx];
+    if (inp.direction_pad.w <= 0.0) {
+        u_hits[idx].ids_flags = uvec4(0u);
+        return;
+    }
+
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(
+        rq,
+        u_highpoly_tlas,
+        gl_RayFlagsOpaqueEXT,
+        0xFF,
+        inp.origin_dist.xyz,
+        pc.bias,
+        inp.direction_pad.xyz,
+        inp.origin_dist.w
+    );
+
+    while (rayQueryProceedEXT(rq)) {}
+
+    HitOutput out_hit;
+    if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+        float t = rayQueryGetIntersectionTEXT(rq, true);
+        out_hit.normal_height = vec4(0.0, 0.0, 1.0, t);
+        out_hit.ao_bent = vec4(0.0, 0.0, 1.0, 1.0);
+        out_hit.ids_flags = uvec4(
+            uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true)),
+            uint(rayQueryGetIntersectionInstanceIdEXT(rq, true)),
+            1u,
+            0u
+        );
+    } else {
+        out_hit.normal_height = vec4(0.0);
+        out_hit.ao_bent = vec4(0.0, 0.0, 1.0, 1.0);
+        out_hit.ids_flags = uvec4(0u);
+    }
+    u_hits[idx] = out_hit;
+}

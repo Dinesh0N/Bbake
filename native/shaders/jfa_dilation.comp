@@ -1,0 +1,43 @@
+#version 460
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer SeedIn {
+    ivec2 u_seed_in[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer SeedOut {
+    ivec2 u_seed_out[];
+};
+
+layout(push_constant) uniform JfaPush {
+    int width;
+    int height;
+    int step_size;
+} pc;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.width || p.y >= pc.height) return;
+
+    int idx = p.y * pc.width + p.x;
+    ivec2 best = u_seed_in[idx];
+    float best_d2 = (best.x >= 0) ? dot(vec2(p - best), vec2(p - best)) : 1e30;
+
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            ivec2 q = p + ivec2(dx, dy) * pc.step_size;
+            if (q.x < 0 || q.y < 0 || q.x >= pc.width || q.y >= pc.height) continue;
+            ivec2 s = u_seed_in[q.y * pc.width + q.x];
+            if (s.x >= 0) {
+                vec2 diff = vec2(p - s);
+                float d2 = dot(diff, diff);
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best = s;
+                }
+            }
+        }
+    }
+    u_seed_out[idx] = best;
+}

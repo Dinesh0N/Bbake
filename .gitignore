@@ -1,0 +1,31 @@
+# Build artifacts
+build/
+build-*/
+dist/
+*.o
+*.a
+*.so
+*.pyd
+*.dll
+*.dylib
+*.spv
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+
+# PGO profiles
+pgo/
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
