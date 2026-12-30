@@ -25,7 +25,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             plat: linux-x64
-          - os: macos-14
+          - os: macos-15
             plat: macos-arm64
           - os: windows-2022
             plat: windows-x64
@@ -103,7 +103,7 @@ jobs:
             cmake
             ninja
             pkg-config
-            "embree>=4"
+            embree>=4
             tbb-devel
             libhighway
             openexr
