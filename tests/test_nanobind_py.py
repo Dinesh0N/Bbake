@@ -8,7 +8,9 @@ import time
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, "bbake", "lib"))
+LIB_DIR = os.path.join(ROOT, "bbake", "lib")
+sys.path.insert(0, LIB_DIR)
+_DLL_HANDLE = os.add_dll_directory(LIB_DIR) if sys.platform == "win32" and hasattr(os, "add_dll_directory") else None
 
 import _bbake_native as bb
 
@@ -50,8 +52,8 @@ def test_capabilities():
     assert bi.has_tbb
     assert bi.has_highway
     assert bi.has_openexr
-    assert bi.has_spng
-    print(f"Active SIMD target: {bb.active_simd_target()} (mimalloc={bi.has_mimalloc})")
+    assert bi.has_spng or bi.has_png
+    print(f"Active SIMD target: {bb.active_simd_target()} (mimalloc={bi.has_mimalloc}, spng={bi.has_spng}, png={bi.has_png})")
 
 
 def test_gil_released_fused_bake():

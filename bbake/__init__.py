@@ -8,8 +8,12 @@ import sys
 from pathlib import Path
 
 _LIB_DIR = Path(__file__).resolve().parent / "lib"
-if _LIB_DIR.is_dir() and str(_LIB_DIR) not in sys.path:
-    sys.path.insert(0, str(_LIB_DIR))
+_DLL_DIR_HANDLE = None
+if _LIB_DIR.is_dir():
+    if str(_LIB_DIR) not in sys.path:
+        sys.path.insert(0, str(_LIB_DIR))
+    if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
+        _DLL_DIR_HANDLE = os.add_dll_directory(str(_LIB_DIR))
 
 NATIVE_MODULE = None
 NATIVE_ERROR = ""

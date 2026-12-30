@@ -19,12 +19,24 @@
 #include <png.h>
 #endif
 #if BBAKE_HAS_OPENEXR
+#if __has_include(<OpenEXR/ImfChannelList.h>)
 #include <OpenEXR/ImfChannelList.h>
 #include <OpenEXR/ImfFrameBuffer.h>
 #include <OpenEXR/ImfHeader.h>
 #include <OpenEXR/ImfOutputFile.h>
 #include <OpenEXR/ImfPixelType.h>
+#else
+#include <ImfChannelList.h>
+#include <ImfFrameBuffer.h>
+#include <ImfHeader.h>
+#include <ImfOutputFile.h>
+#include <ImfPixelType.h>
+#endif
+#if __has_include(<Imath/half.h>)
 #include <Imath/half.h>
+#else
+#include <half.h>
+#endif
 #endif
 
 namespace bbake {
@@ -147,11 +159,11 @@ bool write_png(const ImageBuffer& img, const std::string& path, bool bits16, boo
                  PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
     png_write_info(png, info);
     if (bits16) {
+        png_set_swap(png);
         std::vector<uint16_t> row(img.width * 4);
         for (uint32_t y = 0; y < img.height; ++y) {
             const float* src_row = src + static_cast<std::size_t>(img.height - 1 - y) * img.width * 4;
             simd::float_to_u16(src_row, row.data(), row.size());
-            png_set_swap(png);
             png_write_row(png, reinterpret_cast<png_bytep>(row.data()));
         }
     } else {

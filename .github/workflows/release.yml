@@ -1,0 +1,212 @@
+name: Build and Release Bbake
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create or update (e.g. v1.0.1)"
+        required: true
+        default: "v1.0.1"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.plat }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            plat: linux-x64
+          - os: macos-14
+            plat: macos-arm64
+          - os: windows-2022
+            plat: windows-x64
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      # ---------------- Linux x64 ----------------
+      - name: Setup Python 3.13 (Linux)
+        if: matrix.plat == 'linux-x64'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies (Linux)
+        if: matrix.plat == 'linux-x64'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            g++-14 gcc-14 cmake ninja-build patchelf \
+            libtbb-dev libembree-dev libhwy-dev libopenexr-dev \
+            libpng-dev libspng-dev libvulkan-dev glslang-tools spirv-tools
+          python -m pip install --upgrade pip
+          python -m pip install nanobind numpy
+
+      - name: Configure & build (Linux)
+        if: matrix.plat == 'linux-x64'
+        env:
+          CC: gcc-14
+          CXX: g++-14
+        run: |
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBBAKE_ENABLE_MIMALLOC=OFF \
+            -DBBAKE_ENABLE_PYTHON=ON \
+            -DBBAKE_BUILD_TESTS=ON
+          cmake --build build -j"$(nproc)"
+
+      # ---------------- macOS arm64 ----------------
+      - name: Setup Python 3.13 (macOS)
+        if: matrix.plat == 'macos-arm64'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies (macOS)
+        if: matrix.plat == 'macos-arm64'
+        run: |
+          brew install cmake ninja embree tbb highway openexr libpng
+          python -m pip install --upgrade pip
+          python -m pip install nanobind numpy
+
+      - name: Configure & build (macOS)
+        if: matrix.plat == 'macos-arm64'
+        run: |
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
+            -DBBAKE_ENABLE_MIMALLOC=OFF \
+            -DBBAKE_ENABLE_PYTHON=ON \
+            -DBBAKE_BUILD_TESTS=ON
+          cmake --build build -j"$(sysctl -n hw.ncpu)"
+
+      # ---------------- Windows x64 ----------------
+      - name: Setup conda-forge toolchain (Windows)
+        if: matrix.plat == 'windows-x64'
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: bbake
+          create-args: >-
+            -c conda-forge
+            python=3.13
+            numpy
+            cmake
+            ninja
+            pkg-config
+            "embree>=4"
+            tbb-devel
+            libhighway
+            openexr
+            libpng
+
+      - name: Setup MSVC x64 (Windows)
+        if: matrix.plat == 'windows-x64'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install nanobind (Windows)
+        if: matrix.plat == 'windows-x64'
+        shell: bash -el {0}
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install nanobind
+
+      - name: Configure & build (Windows)
+        if: matrix.plat == 'windows-x64'
+        shell: bash -el {0}
+        run: |
+          PREFIX_DIR="$(cygpath -m "$CONDA_PREFIX/Library")"
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PREFIX_DIR" \
+            -DBBAKE_ENABLE_MIMALLOC=OFF \
+            -DBBAKE_ENABLE_VULKAN=OFF \
+            -DBBAKE_ENABLE_PYTHON=ON \
+            -DBBAKE_BUILD_TESTS=ON
+          cmake --build build --parallel
+
+      # ---------------- Test & Bundle (All Platforms) ----------------
+      - name: Bundle runtime shared libraries (Linux / macOS)
+        if: matrix.plat != 'windows-x64'
+        run: python scripts/bundle_libs.py
+
+      - name: Bundle runtime DLLs (Windows)
+        if: matrix.plat == 'windows-x64'
+        shell: bash -el {0}
+        run: python scripts/bundle_libs.py
+
+      - name: Run C++26 & Python/nanobind tests (Linux / macOS)
+        if: matrix.plat != 'windows-x64'
+        run: |
+          ./build/bbake_tests
+          python tests/test_nanobind_py.py
+          python -m compileall -q bbake
+
+      - name: Run C++26 & Python/nanobind tests (Windows)
+        if: matrix.plat == 'windows-x64'
+        shell: bash -el {0}
+        run: |
+          ./build/bbake_tests.exe
+          python tests/test_nanobind_py.py
+          python -m compileall -q bbake
+
+      - name: Package Blender 5.3 extension zip (Linux / macOS)
+        if: matrix.plat != 'windows-x64'
+        run: python scripts/package_extension.py --platform "${{ matrix.plat }}"
+
+      - name: Package Blender 5.3 extension zip (Windows)
+        if: matrix.plat == 'windows-x64'
+        shell: bash -el {0}
+        run: python scripts/package_extension.py --platform "${{ matrix.plat }}"
+
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bbake-${{ matrix.plat }}
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Download all platform zips
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Compute checksums
+        run: |
+          ls -lh dist
+          (cd dist && sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Create or update GitHub Release and attach zips
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --title "Bbake $TAG (Blender 5.3 Extension)" \
+              --generate-notes
+          fi
+          gh release upload "$TAG" dist/*.zip dist/SHA256SUMS.txt --clobber

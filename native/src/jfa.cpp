@@ -1,6 +1,7 @@
 #include "bbake/jfa.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <vector>
