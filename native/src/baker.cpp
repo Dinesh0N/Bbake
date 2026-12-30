@@ -43,7 +43,12 @@ struct TileTriGrid {
     std::vector<std::vector<uint32_t>> bins;
 };
 
-TileTriGrid build_uv_tile_grid(const MeshSoA& lowpoly, uint32_t width, uint32_t height, uint32_t tile_size) {
+TileTriGrid build_uv_tile_grid(const MeshSoA& lowpoly,
+                               uint32_t width,
+                               uint32_t height,
+                               uint32_t tile_size,
+                               float u_off,
+                               float v_off) {
     TileTriGrid grid;
     grid.tile_size = std::max<uint32_t>(8u, tile_size);
     grid.tiles_x = (width + grid.tile_size - 1u) / grid.tile_size;
@@ -74,7 +79,10 @@ TileTriGrid build_uv_tile_grid(const MeshSoA& lowpoly, uint32_t width, uint32_t 
             }
         }
 
-        // Convert to texel-space coordinates (supporting UDIM offset? Wrap fractional for 0..1 base tile)
+        // Shift into local [0, 1] UV space for the active UDIM tile
+        u0 -= u_off; u1 -= u_off; u2 -= u_off;
+        v0 -= v_off; v1 -= v_off; v2 -= v_off;
+
         const float denom = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2);
         if (std::fabs(denom) < 1e-12f) continue;
 
@@ -196,31 +204,60 @@ BakeOutput BakeEngine::bake_set(const MeshSoA& highpoly_in,
     highpoly.ensure_normals_and_tangents();
     lowpoly.ensure_normals_and_tangents();
 
-    const uint32_t W = settings.width;
-    const uint32_t H = settings.height;
+    const uint32_t out_W = settings.width;
+    const uint32_t out_H = settings.height;
+    const uint32_t aa = (settings.aa_factor == 4u) ? 4u : ((settings.aa_factor == 2u) ? 2u : 1u);
+    const uint32_t W = out_W * aa;
+    const uint32_t H = out_H * aa;
     const MapType maps = static_cast<MapType>(settings.map_mask);
 
-    const bool want_nts   = has_map(maps, MapType::NormalTS);
-    const bool want_nws   = has_map(maps, MapType::NormalWS);
-    const bool want_ao    = has_map(maps, MapType::AO);
-    const bool want_bent  = has_map(maps, MapType::BentNormal);
-    const bool want_curv  = has_map(maps, MapType::Curvature);
-    const bool want_thick = has_map(maps, MapType::Thickness);
-    const bool want_h     = has_map(maps, MapType::Height);
-    const bool want_id    = has_map(maps, MapType::MaterialID);
-    const bool want_vcol  = has_map(maps, MapType::VertexColor);
-    const bool want_uvt   = has_map(maps, MapType::UVTransfer);
+    const bool want_nts    = has_map(maps, MapType::NormalTS);
+    const bool want_nws    = has_map(maps, MapType::NormalWS);
+    const bool want_ao     = has_map(maps, MapType::AO);
+    const bool want_bent   = has_map(maps, MapType::BentNormal);
+    const bool want_curv   = has_map(maps, MapType::Curvature);
+    const bool want_thick  = has_map(maps, MapType::Thickness);
+    const bool want_h      = has_map(maps, MapType::Height);
+    const bool want_id     = has_map(maps, MapType::MaterialID);
+    const bool want_vcol   = has_map(maps, MapType::VertexColor);
+    const bool want_uvt    = has_map(maps, MapType::UVTransfer);
+    const bool want_pos    = has_map(maps, MapType::Position);
+    const bool want_cavity = has_map(maps, MapType::Cavity);
+    const bool want_edge   = has_map(maps, MapType::EdgeMask);
 
-    if (want_nts)   out.normal_ts.allocate(W, H, 4, 0.0f);
-    if (want_nws)   out.normal_ws.allocate(W, H, 4, 0.0f);
-    if (want_ao)    out.ao.allocate(W, H, 4, 0.0f);
-    if (want_bent)  out.bent_normal.allocate(W, H, 4, 0.0f);
-    if (want_curv)  out.curvature.allocate(W, H, 4, 0.0f);
-    if (want_thick) out.thickness.allocate(W, H, 4, 0.0f);
-    if (want_h)     out.height.allocate(W, H, 4, 0.0f);
-    if (want_id)    out.material_id.allocate(W, H, 4, 0.0f);
-    if (want_vcol)  out.vertex_color.allocate(W, H, 4, 0.0f);
-    if (want_uvt)   out.uv_transfer.allocate(W, H, 4, 0.0f);
+    // High-poly world bounding box for normalized Position map
+    Vec3 hp_min{1e30f, 1e30f, 1e30f};
+    Vec3 hp_max{-1e30f, -1e30f, -1e30f};
+    if (want_pos) {
+        const std::size_t nv = highpoly.num_vertices();
+        for (std::size_t i = 0; i < nv; ++i) {
+            hp_min.x = std::min(hp_min.x, highpoly.px[i]);
+            hp_min.y = std::min(hp_min.y, highpoly.py[i]);
+            hp_min.z = std::min(hp_min.z, highpoly.pz[i]);
+            hp_max.x = std::max(hp_max.x, highpoly.px[i]);
+            hp_max.y = std::max(hp_max.y, highpoly.py[i]);
+            hp_max.z = std::max(hp_max.z, highpoly.pz[i]);
+        }
+    }
+    const Vec3 hp_inv_ext{
+        1.0f / std::max(hp_max.x - hp_min.x, 1e-6f),
+        1.0f / std::max(hp_max.y - hp_min.y, 1e-6f),
+        1.0f / std::max(hp_max.z - hp_min.z, 1e-6f)
+    };
+
+    if (want_nts)    out.normal_ts.allocate(W, H, 4, 0.0f);
+    if (want_nws)    out.normal_ws.allocate(W, H, 4, 0.0f);
+    if (want_ao)     out.ao.allocate(W, H, 4, 0.0f);
+    if (want_bent)   out.bent_normal.allocate(W, H, 4, 0.0f);
+    if (want_curv)   out.curvature.allocate(W, H, 4, 0.0f);
+    if (want_thick)  out.thickness.allocate(W, H, 4, 0.0f);
+    if (want_h)      out.height.allocate(W, H, 4, 0.0f);
+    if (want_id)     out.material_id.allocate(W, H, 4, 0.0f);
+    if (want_vcol)   out.vertex_color.allocate(W, H, 4, 0.0f);
+    if (want_uvt)    out.uv_transfer.allocate(W, H, 4, 0.0f);
+    if (want_pos)    out.position.allocate(W, H, 4, 0.0f);
+    if (want_cavity) out.cavity.allocate(W, H, 4, 0.0f);
+    if (want_edge)   out.edge_mask.allocate(W, H, 4, 0.0f);
     out.coverage_mask.assign(static_cast<std::size_t>(W) * H, 0);
 
     // Pre-fill flat normal defaults for empty gutters
@@ -245,11 +282,15 @@ BakeOutput BakeEngine::bake_set(const MeshSoA& highpoly_in,
     // Step 2: Build smooth/hard cage displacement
     const CageGeometry cage = build_cage(lowpoly, settings.cage_offset, settings.cage_mode);
 
-    // Step 3: Bin low-poly UV triangles & generate Morton Z-order cache-sized tiles (64x64)
+    // Step 3: Compute UDIM offset, bin low-poly UV triangles & generate Morton Z-order tiles
+    const uint32_t tile_idx = (settings.udim_tile >= 1001u) ? (settings.udim_tile - 1001u) : 0u;
+    const float u_off = static_cast<float>(tile_idx % 10u);
+    const float v_off = static_cast<float>(tile_idx / 10u);
+
     const auto tiles = build_morton_tiles(W, H, settings.tile_size);
-    const TileTriGrid grid = build_uv_tile_grid(lowpoly, W, H, settings.tile_size);
+    const TileTriGrid grid = build_uv_tile_grid(lowpoly, W, H, settings.tile_size, u_off, v_off);
     progress.total_tiles.store(static_cast<uint32_t>(tiles.size()), std::memory_order_relaxed);
-    progress.stage_name = "Fused Multi-Map Bake";
+    progress.stage_name = (aa > 1) ? "Fused Multi-Map Bake (SSAA)" : "Fused Multi-Map Bake";
 
     const auto t_bake0 = std::chrono::steady_clock::now();
     std::atomic<uint64_t> ray_counter{0};
@@ -473,8 +514,8 @@ BakeOutput BakeEngine::bake_set(const MeshSoA& highpoly_in,
                     out.thickness.data[o4 + 3] = 1.0f;
                 }
 
-                // Curvature Pass: estimate convexity/concavity from local neighborhood normal divergence
-                if (want_curv) {
+                // Curvature / EdgeMask Pass: estimate convexity/concavity from local neighborhood normal divergence
+                if (want_curv || want_edge) {
                     Vec3 t1, t2;
                     build_onb(hp_n, t1, t2);
                     const Vec3 offsets[4] = {t1, -t1, t2, -t2};
@@ -492,11 +533,49 @@ BakeOutput BakeEngine::bake_set(const MeshSoA& highpoly_in,
                         }
                     }
                     const float c_raw = (valid_n > 0) ? (curv_sum / static_cast<float>(valid_n)) : 0.0f;
-                    const float c_val = std::clamp(0.5f + c_raw * settings.curvature_strength, 0.0f, 1.0f);
-                    out.curvature.data[o4 + 0] = c_val;
-                    out.curvature.data[o4 + 1] = c_val;
-                    out.curvature.data[o4 + 2] = c_val;
-                    out.curvature.data[o4 + 3] = 1.0f;
+                    if (want_curv) {
+                        const float c_val = std::clamp(0.5f + c_raw * settings.curvature_strength, 0.0f, 1.0f);
+                        out.curvature.data[o4 + 0] = c_val;
+                        out.curvature.data[o4 + 1] = c_val;
+                        out.curvature.data[o4 + 2] = c_val;
+                        out.curvature.data[o4 + 3] = 1.0f;
+                    }
+                    if (want_edge) {
+                        const float e_val = std::clamp(c_raw * settings.curvature_strength * 2.5f, 0.0f, 1.0f);
+                        out.edge_mask.data[o4 + 0] = e_val;
+                        out.edge_mask.data[o4 + 1] = e_val;
+                        out.edge_mask.data[o4 + 2] = e_val;
+                        out.edge_mask.data[o4 + 3] = 1.0f;
+                    }
+                }
+
+                // Normalized World-Space Bounding Box Position Pass (zero extra rays!)
+                if (want_pos) {
+                    out.position.data[o4 + 0] = std::clamp((hp_pos.x - hp_min.x) * hp_inv_ext.x, 0.0f, 1.0f);
+                    out.position.data[o4 + 1] = std::clamp((hp_pos.y - hp_min.y) * hp_inv_ext.y, 0.0f, 1.0f);
+                    out.position.data[o4 + 2] = std::clamp((hp_pos.z - hp_min.z) * hp_inv_ext.z, 0.0f, 1.0f);
+                    out.position.data[o4 + 3] = 1.0f;
+                }
+
+                // Tight Short-Range Cavity Pass
+                if (want_cavity) {
+                    const Vec3 cav_org = hp_pos + hp_n * (settings.ray_bias * 4.0f);
+                    const uint32_t cav_samples = std::max<uint32_t>(4u, std::min<uint32_t>(base_samples, 16u));
+                    float occ_sum = 0.0f;
+                    for (uint32_t s = 0; s < cav_samples; ++s) {
+                        float r1 = 0.0f, r2 = 0.0f;
+                        sample_2d(settings.pattern, s + 211u, px, py, r1, r2);
+                        const Vec3 d = cosine_sample_hemisphere(r1, r2, hp_n);
+                        if (bvh.occluded(cav_org, d, settings.ray_bias, settings.cavity_distance)) {
+                            occ_sum += 1.0f;
+                        }
+                        ++local_rays;
+                    }
+                    const float cv = 1.0f - (occ_sum / static_cast<float>(cav_samples));
+                    out.cavity.data[o4 + 0] = cv;
+                    out.cavity.data[o4 + 1] = cv;
+                    out.cavity.data[o4 + 2] = cv;
+                    out.cavity.data[o4 + 3] = 1.0f;
                 }
             }
         }
@@ -537,33 +616,57 @@ BakeOutput BakeEngine::bake_set(const MeshSoA& highpoly_in,
         return out;
     }
 
-    // Step 4: SIMD Normal Convention Post-Process (OpenGL <-> DirectX)
+    // Step 4: Optional SSAA Box Downsample (2x/4x -> target resolution)
+    if (aa > 1) {
+        progress.stage_name = "Supersampling Downsample";
+        auto ds = [&](ImageBuffer& buf) {
+            if (!buf.empty()) buf = downsample_box(buf, aa);
+        };
+        ds(out.normal_ts); ds(out.normal_ws); ds(out.ao); ds(out.bent_normal);
+        ds(out.curvature); ds(out.thickness); ds(out.height); ds(out.material_id);
+        ds(out.vertex_color); ds(out.uv_transfer); ds(out.position); ds(out.cavity); ds(out.edge_mask);
+        out.coverage_mask = downsample_mask(out.coverage_mask, W, H, aa);
+    }
+
+    // Step 5: Optional Edge-Preserving Bilateral Denoise inside UV island coverage
+    if (settings.denoise_strength > 1e-4f) {
+        progress.stage_name = "Bilateral Denoise";
+        if (want_ao)     bilateral_denoise(out.ao, out.coverage_mask, settings.denoise_strength);
+        if (want_bent)   bilateral_denoise(out.bent_normal, out.coverage_mask, settings.denoise_strength);
+        if (want_thick)  bilateral_denoise(out.thickness, out.coverage_mask, settings.denoise_strength);
+        if (want_cavity) bilateral_denoise(out.cavity, out.coverage_mask, settings.denoise_strength);
+    }
+
+    // Step 6: SIMD Normal Convention Post-Process (OpenGL <-> DirectX)
     if (want_nts && settings.normal_conv == NormalConvention::DirectX) {
         apply_normal_convention(out.normal_ts, NormalConvention::DirectX);
     }
 
-    // Step 5: Jump Flooding Algorithm (JFA) Batch Padding — reuses ONE Voronoi pass for ALL maps!
+    // Step 7: Jump Flooding Algorithm (JFA) Batch Padding — reuses ONE Voronoi pass for ALL maps!
     const auto t_jfa0 = std::chrono::steady_clock::now();
     if (settings.padding_px > 0) {
         progress.stage_name = "JFA Margin Dilation";
         std::vector<ImageBuffer*> to_dilate;
-        if (want_nts)   to_dilate.push_back(&out.normal_ts);
-        if (want_nws)   to_dilate.push_back(&out.normal_ws);
-        if (want_ao)    to_dilate.push_back(&out.ao);
-        if (want_bent)  to_dilate.push_back(&out.bent_normal);
-        if (want_curv)  to_dilate.push_back(&out.curvature);
-        if (want_thick) to_dilate.push_back(&out.thickness);
-        if (want_h)     to_dilate.push_back(&out.height);
-        if (want_id)    to_dilate.push_back(&out.material_id);
-        if (want_vcol)  to_dilate.push_back(&out.vertex_color);
-        if (want_uvt)   to_dilate.push_back(&out.uv_transfer);
-        jfa_dilate_batch(to_dilate, out.coverage_mask, W, H, settings.padding_px);
+        if (want_nts)    to_dilate.push_back(&out.normal_ts);
+        if (want_nws)    to_dilate.push_back(&out.normal_ws);
+        if (want_ao)     to_dilate.push_back(&out.ao);
+        if (want_bent)   to_dilate.push_back(&out.bent_normal);
+        if (want_curv)   to_dilate.push_back(&out.curvature);
+        if (want_thick)  to_dilate.push_back(&out.thickness);
+        if (want_h)      to_dilate.push_back(&out.height);
+        if (want_id)     to_dilate.push_back(&out.material_id);
+        if (want_vcol)   to_dilate.push_back(&out.vertex_color);
+        if (want_uvt)    to_dilate.push_back(&out.uv_transfer);
+        if (want_pos)    to_dilate.push_back(&out.position);
+        if (want_cavity) to_dilate.push_back(&out.cavity);
+        if (want_edge)   to_dilate.push_back(&out.edge_mask);
+        jfa_dilate_batch(to_dilate, out.coverage_mask, out_W, out_H, settings.padding_px);
     }
     const auto t_jfa1 = std::chrono::steady_clock::now();
     out.jfa_ms = std::chrono::duration<double, std::milli>(t_jfa1 - t_jfa0).count();
     progress.jfa_ms.store(out.jfa_ms, std::memory_order_relaxed);
 
-    // Step 6: Asynchronous Background Image Encoding (libspng / OpenEXR / TGA)
+    // Step 8: Asynchronous Background Image Encoding (libspng / OpenEXR / TGA)
     if (!settings.output_dir.empty()) {
         progress.stage_name = "Async Image Save";
         const auto t_io0 = std::chrono::steady_clock::now();
@@ -596,6 +699,9 @@ BakeOutput BakeEngine::bake_set(const MeshSoA& highpoly_in,
         maybe_save(out.material_id,  "mat_id",     true);
         maybe_save(out.vertex_color, "vcol",       true);
         maybe_save(out.uv_transfer,  "uv_transfer",false);
+        maybe_save(out.position,     "position",   false);
+        maybe_save(out.cavity,       "cavity",     false);
+        maybe_save(out.edge_mask,    "edge_mask",  false);
 
         if (settings.async_save) {
             for (auto& f : futs) f.get();

@@ -1,4 +1,4 @@
-"""UILists for Bbake Bake Sets and Batch Bake Queue."""
+"""UILists for Bbake Bake Sets, Batch Bake Queue, and Shader AOVs."""
 
 from __future__ import annotations
 
@@ -24,7 +24,14 @@ class BBAKE_UL_bake_queue(UIList):
         row.label(text=item.status)
 
 
-_CLASSES = (BBAKE_UL_bake_sets, BBAKE_UL_bake_queue)
+class BBAKE_UL_aovs(UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index):
+        row = layout.row(align=True)
+        row.prop(item, "enabled", text="")
+        row.label(text=item.name, icon="NODETREE")
+
+
+_CLASSES = (BBAKE_UL_bake_sets, BBAKE_UL_bake_queue, BBAKE_UL_aovs)
 
 
 def register() -> None:

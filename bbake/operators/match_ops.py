@@ -68,17 +68,19 @@ class BBAKE_OT_auto_match_spatial(Operator):
 class BBAKE_OT_add_set_from_selection(Operator):
     bl_idname = "bbake.add_set_from_selection"
     bl_label = "+ Add Set"
-    bl_description = "Create a Bake Set from current selection (active = Low, others = High)"
+    bl_description = "Create a Bake Set from selection (active = Low, others = High; active only = Self-Bake)"
 
     def execute(self, context):
         props = context.scene.bbake
         active = context.active_object
         others = [o.name for o in context.selected_objects if o.type == "MESH" and o != active]
-        if active is None or active.type != "MESH" or not others:
-            self.report({"WARNING"}, "Select high-poly source(s) and an active low-poly target.")
+        if active is None or active.type != "MESH":
+            self.report({"WARNING"}, "Select a mesh object (active = Low target).")
             return {"CANCELLED"}
         bs = props.bake_sets.add()
         _populate_set(bs, active.name, [active.name], others, context.scene)
+        if not others:
+            bs.high_summary = "Self"
         props.bake_sets_index = len(props.bake_sets) - 1
         return {"FINISHED"}
 
@@ -100,14 +102,9 @@ class BBAKE_OT_queue_add(Operator):
     bl_label = "+ Add to Queue"
 
     def execute(self, context):
+        from ..core.presets import ALL_MAP_BOOL_KEYS
         props = context.scene.bbake
-        map_count = sum(
-            1 for f in (
-                "bake_normal_ts", "bake_normal_ws", "bake_ao", "bake_bent_normal",
-                "bake_curvature", "bake_thickness", "bake_height",
-                "bake_material_id", "bake_vertex_col", "bake_uv_transfer",
-            ) if getattr(props, f, False)
-        )
+        map_count = sum(1 for f in ALL_MAP_BOOL_KEYS if getattr(props, f, False))
         for bs in props.bake_sets:
             if not bs.enabled:
                 continue

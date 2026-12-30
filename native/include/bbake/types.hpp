@@ -19,6 +19,9 @@ enum class MapType : uint32_t {
     MaterialID   = 1u << 7,
     VertexColor  = 1u << 8,
     UVTransfer   = 1u << 9,
+    Position     = 1u << 10,
+    Cavity       = 1u << 11,
+    EdgeMask     = 1u << 12,
 };
 
 constexpr MapType operator|(MapType a, MapType b) noexcept {
@@ -69,6 +72,7 @@ struct BakeSettings {
     uint32_t width               = 1024;
     uint32_t height              = 1024;
     uint32_t tile_size           = 64;
+    uint32_t aa_factor           = 1;     // 1, 2, or 4 supersampling AA factor
     uint32_t samples             = 16;
     uint32_t max_adaptive_samples = 64;
     float    adaptive_threshold  = 0.015f;
@@ -81,9 +85,11 @@ struct BakeSettings {
     CageMode cage_mode           = CageMode::SmoothAveraged;
 
     float    ao_distance         = 0.5f;
+    float    cavity_distance     = 0.05f;
     float    thickness_distance  = 0.5f;
     float    curvature_radius    = 0.02f;
     float    curvature_strength  = 2.0f;
+    float    denoise_strength    = 0.0f;  // 0..1 edge-preserving bilateral denoise
     float    height_min          = -0.1f;
     float    height_max          = 0.1f;
     bool     height_normalize    = true;
@@ -179,6 +185,9 @@ struct BakeOutput {
     ImageBuffer material_id;
     ImageBuffer vertex_color;
     ImageBuffer uv_transfer;
+    ImageBuffer position;
+    ImageBuffer cavity;
+    ImageBuffer edge_mask;
     std::vector<uint8_t> coverage_mask; // 1 = baked texel, 0 = empty gutter
     std::vector<std::string> saved_files;
 };

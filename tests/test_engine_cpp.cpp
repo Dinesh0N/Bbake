@@ -107,20 +107,23 @@ int main() {
     std::filesystem::remove_all(out_dir);
 
     BakeSettings cfg;
-    cfg.width = 256;
-    cfg.height = 256;
+    cfg.width = 128;
+    cfg.height = 128;
     cfg.tile_size = 64;
+    cfg.aa_factor = 2;
+    cfg.denoise_strength = 0.35f;
     cfg.samples = 16;
     cfg.max_adaptive_samples = 32;
     cfg.use_adaptive = true;
     cfg.pattern = SamplingPattern::BlueNoise;
     cfg.cage_offset = 0.2f;
     cfg.max_ray_distance = 0.5f;
-    cfg.padding_px = 12;
+    cfg.padding_px = 10;
     cfg.map_mask = static_cast<uint32_t>(
         MapType::NormalTS | MapType::NormalWS | MapType::AO | MapType::BentNormal |
         MapType::Curvature | MapType::Thickness | MapType::Height |
-        MapType::MaterialID | MapType::VertexColor | MapType::UVTransfer
+        MapType::MaterialID | MapType::VertexColor | MapType::UVTransfer |
+        MapType::Position | MapType::Cavity | MapType::EdgeMask
     );
     cfg.output_dir = out_dir;
     cfg.output_format = ImageFormat::EXR16F;
@@ -138,18 +141,22 @@ int main() {
     BBAKE_CHECK(!res.height.empty());
     BBAKE_CHECK(!res.material_id.empty());
     BBAKE_CHECK(!res.vertex_color.empty());
-    BBAKE_CHECK(res.saved_files.size() == 10);
+    BBAKE_CHECK(!res.position.empty());
+    BBAKE_CHECK(!res.cavity.empty());
+    BBAKE_CHECK(!res.edge_mask.empty());
+    BBAKE_CHECK(res.normal_ts.width == 128 && res.normal_ts.height == 128);
+    BBAKE_CHECK(res.saved_files.size() == 13);
 
     // Check center pixel hit and valid normal Z > 0.7
-    const std::size_t mid = (128u * 256u + 128u) * 4u;
-    BBAKE_CHECK(res.coverage_mask[128u * 256u + 128u] == 1);
+    const std::size_t mid = (64u * 128u + 64u) * 4u;
+    BBAKE_CHECK(res.coverage_mask[64u * 128u + 64u] == 1);
     BBAKE_CHECK(res.normal_ts.data[mid + 2] > 0.7f);
-    // Check JFA padded gutter pixel just outside UV island (u = 0.08 -> x ~ 20, inside 12px dilation of x=26)
-    const std::size_t gutter = (128u * 256u + 20u) * 4u;
-    BBAKE_CHECK(res.coverage_mask[128u * 256u + 20u] == 0);
+    // Check JFA padded gutter pixel just outside UV island (u = 0.08 -> x ~ 10, inside 10px dilation of x=13)
+    const std::size_t gutter = (64u * 128u + 10u) * 4u;
+    BBAKE_CHECK(res.coverage_mask[64u * 128u + 10u] == 0);
     BBAKE_CHECK(res.ao.data[gutter + 3] > 0.9f); // dilated from island!
 
-    std::cout << "[PASS] Fused 10-map bake (" << res.backend_name << "): "
+    std::cout << "[PASS] Fused 13-map bake + 2x SSAA + bilateral denoise (" << res.backend_name << "): "
               << "BVH=" << res.bvh_build_ms << "ms, Bake=" << res.bake_ms
               << "ms, JFA=" << res.jfa_ms << "ms, Total=" << res.total_ms
               << "ms, Rays=" << res.total_rays << ", Files=" << res.saved_files.size() << "\n";

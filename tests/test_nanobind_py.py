@@ -87,6 +87,9 @@ def test_gil_released_fused_bake():
             | bb.MapType.MaterialID
             | bb.MapType.VertexColor
             | bb.MapType.UVTransfer
+            | bb.MapType.Position
+            | bb.MapType.Cavity
+            | bb.MapType.EdgeMask
         )
 
         prog = bb.ProgressState()
@@ -98,7 +101,6 @@ def test_gil_released_fused_bake():
 
         t = threading.Thread(target=run_bake)
         t.start()
-        # Prove GIL is released: main Python thread keeps ticking while C++ traces rays!
         while t.is_alive():
             ticks.append(prog.fraction())
             time.sleep(0.005)
@@ -106,16 +108,48 @@ def test_gil_released_fused_bake():
 
         res = result_box["res"]
         assert prog.is_succeeded()
-        assert len(res["maps"]) == 10
-        assert len(res["saved_files"]) == 10
+        assert len(res["maps"]) == 13
+        assert len(res["saved_files"]) == 13
         assert res["maps"]["normal_ts"].shape == (512, 512, 4)
         print(
-            f"[PASS] Python 512x512 10-map fused bake: BVH={res['bvh_build_ms']:.2f}ms, "
+            f"[PASS] Python 512x512 13-map fused bake: BVH={res['bvh_build_ms']:.2f}ms, "
             f"Bake={res['bake_ms']:.2f}ms, JFA={res['jfa_ms']:.2f}ms, "
             f"Total={res['total_ms']:.2f}ms, Rays={res['total_rays']:,}, UI_ticks={len(ticks)}"
         )
 
-        # Test SIMD channel packing (ORM)
+        # Test SIMD PBR postprocess helpers (used by EEVEE & Cycles shader bake bridge)
+        rough = np.full((64, 64, 4), 0.3, dtype=np.float32)
+        rough[:, :, 3] = 1.0
+        gloss = bb.invert_map(rough)
+        assert np.allclose(gloss[:, :, 0], 0.7, atol=1e-4)
+
+        diff = np.full((64, 64, 4), 0.8, dtype=np.float32)
+        ao = np.full((64, 64, 4), 0.5, dtype=np.float32)
+        mult = bb.multiply_ao(diff, ao, 1.0)
+        assert np.allclose(mult[:, :, 0], 0.4, atol=1e-4)
+
+        mask = np.ones((64, 64), dtype=np.uint8)
+        den = bb.bilateral_denoise(ao, mask, 0.5)
+        assert den.shape == (64, 64, 4)
+
+        ds = bb.downsample_box(res["maps"]["ao"], 2)
+        assert ds.shape == (256, 256, 4)
+
+        # Test batch JFA + async save for PBR maps (transmission, coat, alpha, emission, metallic, sss, specular)
+        pbr_sim = {
+            k: np.full((64, 64, 4), 0.5, dtype=np.float32)
+            for k in (
+                "base_color", "metallic", "roughness", "specular", "transmission",
+                "coat_weight", "coat_roughness", "alpha", "emission", "sss_weight",
+            )
+        }
+        padded = bb.jfa_dilate_batch(pbr_sim, mask, 8)
+        assert len(padded) == 10
+        saved = bb.save_images_async(padded, tmp, "pbr_sim", bb.ImageFormat.EXR16F, 1001, ["base_color", "emission"])
+        assert len(saved) == 10
+        print("[PASS] C++26 PBR postprocess (invert, multiply_ao, denoise, SSAA downsample, batch JFA, async EXR)")
+
+        # Test SIMD channel packing (ORM & Custom)
         spec = bb.ChannelPackSpec()
         spec.name = "ORM"
         spec.r_source = "ao"
@@ -131,7 +165,24 @@ def test_gil_released_fused_bake():
         print("[PASS] Interactive cage extrusion preview")
 
 
+def test_pbr_registry_and_presets():
+    sys.path.insert(0, ROOT)
+    from bbake.core import presets, shader_baker
+
+    required = {
+        "base_color", "metallic", "roughness", "specular", "transmission",
+        "coat_weight", "coat_roughness", "alpha", "emission", "sss_weight",
+    }
+    assert required.issubset(shader_baker.PBR_SOCKET_SPECS.keys())
+    assert "lightmap" in shader_baker.CYCLES_PASS_SPECS
+    assert "FULL_OPENPBR" in presets.BUILTIN_PRESETS
+    assert "GODOT_ORM" in presets.BUILTIN_PRESETS
+    assert "COAT_PACK" in presets.CHANNEL_PACK_PRESETS
+    print(f"[PASS] PBR registry ({len(shader_baker.PBR_SOCKET_SPECS)} sockets) & {len(presets.BUILTIN_PRESETS)} presets")
+
+
 if __name__ == "__main__":
     test_capabilities()
     test_gil_released_fused_bake()
-    print("\nALL PYTHON/NANOBIND BBAKE TESTS PASSED!")
+    test_pbr_registry_and_presets()
+    print("\nALL PYTHON/NANOBIND BBAKE v1.1 TESTS PASSED!")

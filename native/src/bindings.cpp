@@ -11,8 +11,10 @@
 #include "bbake/postprocess.hpp"
 #include "bbake/simd_kernels.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <memory>
+#include <tuple>
 #include <unordered_map>
 
 namespace nb = nanobind;
@@ -139,7 +141,10 @@ NB_MODULE(_bbake_native, m) {
         .value("Height",      MapType::Height)
         .value("MaterialID",  MapType::MaterialID)
         .value("VertexColor", MapType::VertexColor)
-        .value("UVTransfer",  MapType::UVTransfer);
+        .value("UVTransfer",  MapType::UVTransfer)
+        .value("Position",    MapType::Position)
+        .value("Cavity",      MapType::Cavity)
+        .value("EdgeMask",    MapType::EdgeMask);
 
     nb::enum_<SamplingPattern>(m, "SamplingPattern")
         .value("Halton",    SamplingPattern::Halton)
@@ -198,6 +203,7 @@ NB_MODULE(_bbake_native, m) {
         .def_rw("width",                &BakeSettings::width)
         .def_rw("height",               &BakeSettings::height)
         .def_rw("tile_size",            &BakeSettings::tile_size)
+        .def_rw("aa_factor",            &BakeSettings::aa_factor)
         .def_rw("samples",              &BakeSettings::samples)
         .def_rw("max_adaptive_samples", &BakeSettings::max_adaptive_samples)
         .def_rw("adaptive_threshold",   &BakeSettings::adaptive_threshold)
@@ -208,9 +214,11 @@ NB_MODULE(_bbake_native, m) {
         .def_rw("ray_bias",             &BakeSettings::ray_bias)
         .def_rw("cage_mode",            &BakeSettings::cage_mode)
         .def_rw("ao_distance",          &BakeSettings::ao_distance)
+        .def_rw("cavity_distance",      &BakeSettings::cavity_distance)
         .def_rw("thickness_distance",   &BakeSettings::thickness_distance)
         .def_rw("curvature_radius",     &BakeSettings::curvature_radius)
         .def_rw("curvature_strength",   &BakeSettings::curvature_strength)
+        .def_rw("denoise_strength",     &BakeSettings::denoise_strength)
         .def_rw("height_min",           &BakeSettings::height_min)
         .def_rw("height_max",           &BakeSettings::height_max)
         .def_rw("height_normalize",     &BakeSettings::height_normalize)
@@ -322,11 +330,14 @@ NB_MODULE(_bbake_native, m) {
         if (!res.material_id.empty())  maps["material_id"]  = image_to_numpy(res.material_id);
         if (!res.vertex_color.empty()) maps["vertex_color"] = image_to_numpy(res.vertex_color);
         if (!res.uv_transfer.empty())  maps["uv_transfer"]  = image_to_numpy(res.uv_transfer);
+        if (!res.position.empty())     maps["position"]     = image_to_numpy(res.position);
+        if (!res.cavity.empty())       maps["cavity"]       = image_to_numpy(res.cavity);
+        if (!res.edge_mask.empty())    maps["edge_mask"]    = image_to_numpy(res.edge_mask);
         out_dict["maps"] = maps;
         return out_dict;
     }, nb::arg("highpoly"), nb::arg("lowpoly"), nb::arg("settings"), nb::arg("progress"));
 
-    // Standalone SIMD channel packing (for existing textures or post-bake ORM / Unity masks)
+    // Standalone SIMD channel packing (for existing textures or post-bake ORM / Unity masks / Custom)
     m.def("pack_channels", [](nb::dict maps_dict, const ChannelPackSpec& spec, uint32_t width, uint32_t height) {
         std::vector<ImageBuffer> owned;
         std::unordered_map<std::string, const ImageBuffer*> ptrs;
@@ -350,7 +361,7 @@ NB_MODULE(_bbake_native, m) {
         return image_to_numpy(packed);
     });
 
-    // Standalone JFA dilation (forCycles-baked procedural maps that need ultra-fast padding)
+    // Standalone JFA dilation (for Cycles/EEVEE baked procedural maps)
     m.def("jfa_dilate", [](nb::ndarray<float, nb::ndim<3>, nb::c_contig, nb::device::cpu> img_arr,
                            nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> mask_arr,
                            uint32_t padding_px) {
@@ -367,4 +378,164 @@ NB_MODULE(_bbake_native, m) {
         }
         return image_to_numpy(buf);
     });
+
+    // Batch JFA dilation sharing one Voronoi pass across all Cycles/EEVEE maps
+    m.def("jfa_dilate_batch", [](nb::dict maps_dict,
+                                 nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> mask_arr,
+                                 uint32_t padding_px) {
+        const uint32_t h = static_cast<uint32_t>(mask_arr.shape(0));
+        const uint32_t w = static_cast<uint32_t>(mask_arr.shape(1));
+        std::vector<std::string> keys;
+        std::vector<ImageBuffer> bufs;
+        keys.reserve(nb::len(maps_dict));
+        bufs.reserve(nb::len(maps_dict));
+        for (auto [k, v] : maps_dict) {
+            auto arr = nb::cast<nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu>>(v);
+            ImageBuffer b;
+            b.width = static_cast<uint32_t>(arr.shape(1));
+            b.height = static_cast<uint32_t>(arr.shape(0));
+            b.channels = static_cast<uint32_t>(arr.shape(2));
+            b.data.assign(arr.data(), arr.data() + arr.size());
+            keys.push_back(nb::cast<std::string>(k));
+            bufs.push_back(std::move(b));
+        }
+        std::vector<ImageBuffer*> ptrs;
+        ptrs.reserve(bufs.size());
+        for (auto& b : bufs) ptrs.push_back(&b);
+        std::vector<uint8_t> mask(mask_arr.data(), mask_arr.data() + mask_arr.size());
+        {
+            nb::gil_scoped_release release;
+            jfa_dilate_batch(ptrs, mask, w, h, padding_px);
+        }
+        nb::dict out;
+        for (std::size_t i = 0; i < keys.size(); ++i) {
+            out[keys[i].c_str()] = image_to_numpy(bufs[i]);
+        }
+        return out;
+    });
+
+    // Standalone SIMD Roughness <-> Glossiness / Coat Roughness <-> Coat Glossiness invert
+    m.def("invert_map", [](nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu> img_arr) {
+        ImageBuffer buf;
+        buf.width = static_cast<uint32_t>(img_arr.shape(1));
+        buf.height = static_cast<uint32_t>(img_arr.shape(0));
+        buf.channels = static_cast<uint32_t>(img_arr.shape(2));
+        buf.data.assign(img_arr.data(), img_arr.data() + img_arr.size());
+        {
+            nb::gil_scoped_release release;
+            invert_image_rgb(buf);
+        }
+        return image_to_numpy(buf);
+    });
+
+    // Standalone SIMD Diffuse * AO multiply
+    m.def("multiply_ao", [](nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu> diff_arr,
+                            nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu> ao_arr,
+                            float strength) {
+        ImageBuffer diff, ao;
+        diff.width = static_cast<uint32_t>(diff_arr.shape(1));
+        diff.height = static_cast<uint32_t>(diff_arr.shape(0));
+        diff.channels = static_cast<uint32_t>(diff_arr.shape(2));
+        diff.data.assign(diff_arr.data(), diff_arr.data() + diff_arr.size());
+        ao.width = static_cast<uint32_t>(ao_arr.shape(1));
+        ao.height = static_cast<uint32_t>(ao_arr.shape(0));
+        ao.channels = static_cast<uint32_t>(ao_arr.shape(2));
+        ao.data.assign(ao_arr.data(), ao_arr.data() + ao_arr.size());
+        {
+            nb::gil_scoped_release release;
+            multiply_diffuse_ao(diff, ao, strength);
+        }
+        return image_to_numpy(diff);
+    }, nb::arg("diffuse"), nb::arg("ao"), nb::arg("strength") = 1.0f);
+
+    // Standalone SIMD OpenGL <-> DirectX normal Y-flip
+    m.def("flip_normal_y", [](nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu> img_arr) {
+        ImageBuffer buf;
+        buf.width = static_cast<uint32_t>(img_arr.shape(1));
+        buf.height = static_cast<uint32_t>(img_arr.shape(0));
+        buf.channels = static_cast<uint32_t>(img_arr.shape(2));
+        buf.data.assign(img_arr.data(), img_arr.data() + img_arr.size());
+        {
+            nb::gil_scoped_release release;
+            apply_normal_convention(buf, NormalConvention::DirectX);
+        }
+        return image_to_numpy(buf);
+    });
+
+    // Standalone TBB bilateral denoise
+    m.def("bilateral_denoise", [](nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu> img_arr,
+                                  nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> mask_arr,
+                                  float strength) {
+        ImageBuffer buf;
+        buf.width = static_cast<uint32_t>(img_arr.shape(1));
+        buf.height = static_cast<uint32_t>(img_arr.shape(0));
+        buf.channels = static_cast<uint32_t>(img_arr.shape(2));
+        buf.data.assign(img_arr.data(), img_arr.data() + img_arr.size());
+        std::vector<uint8_t> mask(mask_arr.data(), mask_arr.data() + mask_arr.size());
+        {
+            nb::gil_scoped_release release;
+            bilateral_denoise(buf, mask, strength);
+        }
+        return image_to_numpy(buf);
+    }, nb::arg("image"), nb::arg("mask"), nb::arg("strength") = 0.5f);
+
+    // Standalone SSAA box downsample
+    m.def("downsample_box", [](nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu> img_arr,
+                               uint32_t factor) {
+        ImageBuffer buf;
+        buf.width = static_cast<uint32_t>(img_arr.shape(1));
+        buf.height = static_cast<uint32_t>(img_arr.shape(0));
+        buf.channels = static_cast<uint32_t>(img_arr.shape(2));
+        buf.data.assign(img_arr.data(), img_arr.data() + img_arr.size());
+        ImageBuffer out;
+        {
+            nb::gil_scoped_release release;
+            out = downsample_box(buf, factor);
+        }
+        return image_to_numpy(out);
+    }, nb::arg("image"), nb::arg("factor") = 2u);
+
+    // Standalone async disk save for Cycles/EEVEE/channel-packed maps (libspng / OpenEXR / TGA)
+    m.def("save_images_async", [](nb::dict maps_dict,
+                                  const std::string& output_dir,
+                                  const std::string& prefix,
+                                  ImageFormat format,
+                                  uint32_t udim_tile,
+                                  std::vector<std::string> srgb_keys) {
+        const std::string ext = (format == ImageFormat::PNG8 || format == ImageFormat::PNG16) ? ".png"
+                              : (format == ImageFormat::TGA8) ? ".tga" : ".exr";
+        const std::string udim_suffix = (udim_tile > 0 && udim_tile != 1001)
+            ? ("." + std::to_string(udim_tile)) : "";
+
+        std::vector<std::tuple<ImageBuffer, std::string, bool>> jobs;
+        jobs.reserve(nb::len(maps_dict));
+        for (auto [k, v] : maps_dict) {
+            std::string key = nb::cast<std::string>(k);
+            auto arr = nb::cast<nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu>>(v);
+            ImageBuffer buf;
+            buf.width = static_cast<uint32_t>(arr.shape(1));
+            buf.height = static_cast<uint32_t>(arr.shape(0));
+            buf.channels = static_cast<uint32_t>(arr.shape(2));
+            buf.data.assign(arr.data(), arr.data() + arr.size());
+            bool is_srgb = std::find(srgb_keys.begin(), srgb_keys.end(), key) != srgb_keys.end();
+            std::string path = output_dir + "/" + prefix + "_" + key + udim_suffix + ext;
+            jobs.emplace_back(std::move(buf), std::move(path), is_srgb);
+        }
+
+        std::vector<std::string> saved;
+        {
+            nb::gil_scoped_release release;
+            AsyncImageWriter writer(2u);
+            std::vector<std::future<bool>> futs;
+            futs.reserve(jobs.size());
+            for (auto& [buf, path, is_srgb] : jobs) {
+                futs.push_back(writer.enqueue(std::move(buf), std::move(path), format, is_srgb));
+            }
+            for (auto& f : futs) f.get();
+            saved = writer.completed_paths();
+        }
+        return saved;
+    }, nb::arg("maps"), nb::arg("output_dir"), nb::arg("prefix"),
+       nb::arg("format") = ImageFormat::EXR16F, nb::arg("udim_tile") = 1001u,
+       nb::arg("srgb_keys") = std::vector<std::string>{});
 }
