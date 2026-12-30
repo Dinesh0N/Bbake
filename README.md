@@ -1,6 +1,6 @@
 # Bbake — C++26 Ultra-High-Performance Blender 5.3 Baking Extension
 
-A ground-up C++26 / Intel Embree 4 / Google Highway SIMD / oneTBB / nanobind rewrite of the legacy pure-Python Blender baking add-on (`SimpleBake`-derived, ~20,779 LOC).
+A ground-up C++26 / Intel Embree 4 / Google Highway SIMD / oneTBB / nanobind rewrite of the legacy pure-Python Blender baking add-on.
 
 ## Architecture
 - **100% C++26 Backend (`native/`)**:
