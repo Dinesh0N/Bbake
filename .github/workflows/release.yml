@@ -108,6 +108,7 @@ jobs:
             libhwy
             openexr
             libpng
+            zlib
 
       - name: Setup MSVC x64 (Windows)
         if: matrix.plat == 'windows-x64'
