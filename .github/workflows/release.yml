@@ -25,7 +25,7 @@ jobs:
         include:
           - os: ubuntu-24.04
             plat: linux-x64
-          - os: macos-15
+          - os: macos-26
             plat: macos-arm64
           - os: windows-2022
             plat: windows-x64
@@ -105,7 +105,7 @@ jobs:
             pkg-config
             embree>=4
             tbb-devel
-            libhighway
+            libhwy
             openexr
             libpng
 
